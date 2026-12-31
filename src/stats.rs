@@ -395,7 +395,13 @@ pub fn run() {
     if let Err(error) = eframe::run_native(
         "Chronos Stats",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size([540.0, 720.0]),
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([680.0, 720.0])
+                .with_icon(egui::IconData {
+                    rgba: include_bytes!("../assets/icon256.rgba").to_vec(),
+                    width: 256,
+                    height: 256,
+                }),
             ..Default::default()
         },
         Box::new(|cc| {

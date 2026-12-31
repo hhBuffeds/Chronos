@@ -22,3 +22,6 @@ windows-sys = { version = "0.59", features = [
 ] }
 egui = "0.38.1"
 rfd = "0.15"
+
+[build-dependencies]
+winresource = "0.1"

@@ -28,15 +28,9 @@ fn already_running() -> bool {
     }
 }
 
-/// A simple blue circle, so no image file is needed.
+/// The golden clock, stored as raw pixels.
 fn icon() -> Icon {
-    let mut pixels = Vec::new();
-    for y in 0..32i32 {
-        for x in 0..32i32 {
-            let inside = (x - 16).pow(2) + (y - 16).pow(2) <= 15 * 15;
-            pixels.extend_from_slice(&[60, 130, 246, if inside { 255 } else { 0 }]);
-        }
-    }
+    let pixels = include_bytes!("../assets/icon32.rgba").to_vec();
     Icon::from_rgba(pixels, 32, 32).expect("invalid icon")
 }
 
