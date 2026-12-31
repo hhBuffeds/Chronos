@@ -10,12 +10,15 @@ use std::{
 };
 use tray_icon::{
     menu::{CheckMenuItem, Menu, MenuEvent, MenuItem},
-    Icon, TrayIconBuilder,
+    Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
 };
 use windows_sys::Win32::{
     Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
     System::Threading::CreateMutexW,
-    UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, TranslateMessage, MSG},
+    UI::WindowsAndMessaging::{
+        DispatchMessageW, FindWindowW, GetMessageW, SetForegroundWindow, ShowWindow,
+        TranslateMessage, MSG, SW_RESTORE,
+    },
 };
 
 /// True if another copy of Chronos is running (it would count time twice).
@@ -47,6 +50,22 @@ fn icon() -> Icon {
     Icon::from_rgba(pixels, 32, 32).expect("invalid icon")
 }
 
+/// Opens the stats window, or brings the open one to the front.
+fn show_stats(exe: &std::path::Path, window: &mut Option<std::process::Child>) {
+    if window.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
+        let title: Vec<u16> = "Chronos Stats\0".encode_utf16().collect();
+        unsafe {
+            let handle = FindWindowW(std::ptr::null(), title.as_ptr());
+            if !handle.is_null() {
+                ShowWindow(handle, SW_RESTORE);
+                SetForegroundWindow(handle);
+            }
+        }
+        return;
+    }
+    *window = std::process::Command::new(exe).arg("--stats").spawn().ok();
+}
+
 pub fn run() {
     if already_running() {
         return;
@@ -73,6 +92,7 @@ pub fn run() {
 
     let _tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
         .with_tooltip("Chronos")
         .with_icon(icon())
         .build()
@@ -87,6 +107,8 @@ pub fn run() {
         }
     });
 
+    let mut window: Option<std::process::Child> = None;
+
     // Windows needs this message loop for the tray icon to respond.
     let mut message: MSG = unsafe { std::mem::zeroed() };
     while unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) } > 0 {
@@ -95,11 +117,20 @@ pub fn run() {
             DispatchMessageW(&message);
         }
 
+        while let Ok(event) = TrayIconEvent::receiver().try_recv() {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_stats(&exe, &mut window);
+            }
+        }
+
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if event.id == *open.id() {
-                if let Err(error) = std::process::Command::new(&exe).arg("--stats").spawn() {
-                    eprintln!("Could not open stats: {error}");
-                }
+                show_stats(&exe, &mut window);
             }
             if event.id == *quit.id() {
                 running.store(false, Ordering::Relaxed);

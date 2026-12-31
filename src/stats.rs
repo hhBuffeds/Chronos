@@ -12,6 +12,25 @@ struct Stats {
     to: String,
     exclude_idle: bool,
     sort_by_name: bool,
+    search: String,
+    /// The app being renamed and the text typed so far.
+    renaming: Option<(String, String)>,
+}
+
+struct Row {
+    app: String,
+    label: String,
+    path: Option<String>,
+    focused: i64,
+    background: i64,
+    focus_only: bool,
+    hidden: bool,
+}
+
+impl Row {
+    fn counted(&self) -> i64 {
+        self.focused + self.background
+    }
 }
 
 impl Stats {
@@ -32,25 +51,148 @@ impl Stats {
         )
     }
 
-    /// (app, seconds). Sessions crossing a boundary are cut at it.
-    fn totals(&self) -> rusqlite::Result<Vec<(String, i64)>> {
+    /// Sessions crossing the start or end of the period are cut there.
+    fn rows(&self) -> rusqlite::Result<Vec<Row>> {
         let (first, last) = self.days()?;
-        let order = if self.sort_by_name { "app COLLATE NOCASE" } else { "total DESC" };
-        let sql = format!(
-            "WITH range AS (SELECT
+        let sql = "WITH range AS (SELECT
                 CAST(strftime('%s', ?1, 'utc') AS INTEGER) AS lo,
-                CAST(strftime('%s', ?2, '+1 day', 'utc') AS INTEGER) AS hi)
-             SELECT app, SUM(MIN(end_time, hi) - MAX(start_time, lo)) AS total
-             FROM sessions, range
-             WHERE end_time > lo AND start_time < hi AND (idle = 0 OR ?3 = 0)
-             GROUP BY app ORDER BY {order}"
-        );
-        let mut query = self.db.prepare(&sql)?;
-        let rows = query.query_map(params![first, last, self.exclude_idle], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+                CAST(strftime('%s', ?2, '+1 day', 'utc') AS INTEGER) AS hi),
+             times AS (
+                SELECT app, start_time, end_time, idle, 1 AS f FROM sessions
+                UNION ALL
+                SELECT app, start_time, end_time, idle, 0 FROM background_sessions),
+             sums AS (
+                SELECT app,
+                    SUM(f * (MIN(end_time, hi) - MAX(start_time, lo))) AS focused,
+                    SUM((1 - f) * (MIN(end_time, hi) - MAX(start_time, lo))) AS background
+                FROM times, range
+                WHERE end_time > lo AND start_time < hi AND (idle = 0 OR ?3 = 0)
+                GROUP BY app)
+             SELECT app, focused, background, IFNULL(focus_only, 0), IFNULL(hidden, 0),
+                    IFNULL(name, app), path
+             FROM sums LEFT JOIN prefs USING (app) LEFT JOIN paths USING (app)";
+        let mut query = self.db.prepare(sql)?;
+        let rows = query.query_map(params![first, last, self.exclude_idle], |r| {
+            Ok(Row {
+                app: r.get(0)?,
+                focused: r.get(1)?,
+                background: r.get(2)?,
+                focus_only: r.get(3)?,
+                hidden: r.get(4)?,
+                label: r.get(5)?,
+                path: r.get(6)?,
+            })
         })?;
-        rows.collect()
+        let mut rows: Vec<Row> = rows.collect::<rusqlite::Result<_>>()?;
+        if self.sort_by_name {
+            rows.sort_by_key(|r| r.label.to_lowercase());
+        } else {
+            rows.sort_by_key(|r| std::cmp::Reverse(r.counted()));
+        }
+        Ok(rows)
     }
+
+    fn set_pref(&self, app: &str, column: &str, value: bool) {
+        let sql = format!(
+            "INSERT INTO prefs (app, {column}) VALUES (?1, ?2)
+             ON CONFLICT(app) DO UPDATE SET {column} = ?2"
+        );
+        if let Err(error) = self.db.execute(&sql, params![app, value]) {
+            eprintln!("Could not save the setting: {error}");
+        }
+    }
+
+    /// Returns the row the person asked to rename.
+    fn list(&self, ui: &mut egui::Ui, rows: &[Row]) -> Option<(String, String)> {
+        let mut rename = None;
+        let shown = || rows.iter().filter(|r| !r.hidden);
+        let focused: i64 = shown().map(|r| r.focused).sum();
+        let longest = shown().map(Row::counted).max().unwrap_or(1).max(1);
+        let search = self.search.to_lowercase();
+
+        ui.heading(format!("Time in focus: {}", duration(focused)));
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for r in shown().filter(|r| r.label.to_lowercase().contains(&search)) {
+                let mode = if r.focus_only { "  (focus only)" } else { "" };
+                let text = format!("{}  •  {}{mode}", r.label, duration(r.counted()));
+                let label = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+                let bar = ui.add(
+                    egui::ProgressBar::new(r.counted() as f32 / longest as f32),
+                );
+                let response = label.union(bar.interact(egui::Sense::click()));
+                response
+                    .on_hover_text(format!(
+                        "Focused: {}\nBackground: {}\n{}",
+                        duration(r.focused),
+                        duration(r.background),
+                        r.path.as_deref().unwrap_or("Location not recorded yet")
+                    ))
+                    .context_menu(|ui| {
+                        if ui.button("Rename").clicked() {
+                            rename = Some((r.app.clone(), r.label.clone()));
+                            ui.close();
+                        }
+                        if let Some(path) = &r.path {
+                            if ui.button("Open file location").clicked() {
+                                open_location(path);
+                                ui.close();
+                            }
+                        }
+                        let mut only = r.focus_only;
+                        if ui.checkbox(&mut only, "Count only when focused").changed() {
+                            self.set_pref(&r.app, "focus_only", only);
+                            ui.close();
+                        }
+                        if ui.button("Don't count this app").clicked() {
+                            self.set_pref(&r.app, "hidden", true);
+                            ui.close();
+                        }
+                    });
+            }
+            ui.collapsing("Hidden apps", |ui| {
+                for r in rows.iter().filter(|r| r.hidden) {
+                    if ui.button(format!("Restore {}", r.label)).clicked() {
+                        self.set_pref(&r.app, "hidden", false);
+                    }
+                }
+            });
+        });
+        rename
+    }
+
+    fn rename_window(&mut self, ctx: &egui::Context) {
+        let Some((app, text)) = &mut self.renaming else { return };
+        let (mut save, mut cancel) = (false, false);
+        egui::Window::new("Rename")
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.text_edit_singleline(text);
+                ui.label("Leave empty to restore the original name.");
+                ui.horizontal(|ui| {
+                    save = ui.button("Save").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+        if save {
+            let sql = "INSERT INTO prefs (app, name) VALUES (?1, NULLIF(?2, ''))
+                       ON CONFLICT(app) DO UPDATE SET name = NULLIF(?2, '')";
+            if let Err(error) = self.db.execute(sql, params![app.as_str(), text.trim()]) {
+                eprintln!("Could not rename: {error}");
+            }
+        }
+        if save || cancel {
+            self.renaming = None;
+        }
+    }
+}
+
+/// Opens File Explorer with the program selected.
+fn open_location(path: &str) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("explorer")
+        .raw_arg(format!("/select,\"{path}\""))
+        .spawn();
 }
 
 fn duration(secs: i64) -> String {
@@ -88,25 +230,21 @@ impl eframe::App for Stats {
                 ui.checkbox(&mut self.exclude_idle, "Exclude idle time");
                 ui.checkbox(&mut self.sort_by_name, "Sort by name");
             });
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search apps"));
             ui.separator();
 
-            match self.totals() {
-                Ok(apps) => {
-                    let total: i64 = apps.iter().map(|a| a.1).sum();
-                    let longest = apps.iter().map(|a| a.1).max().unwrap_or(1).max(1);
-                    ui.heading(format!("Total: {}", duration(total)));
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        for (app, secs) in &apps {
-                            ui.label(format!("{app}  •  {}", duration(*secs)));
-                            ui.add(egui::ProgressBar::new(*secs as f32 / longest as f32));
-                        }
-                    });
+            match self.rows() {
+                Ok(rows) => {
+                    if let Some(rename) = self.list(ui, &rows) {
+                        self.renaming = Some(rename);
+                    }
                 }
                 Err(error) => {
                     ui.label(format!("Could not read the data: {error}"));
                 }
             }
         });
+        self.rename_window(ctx);
     }
 }
 
@@ -122,9 +260,11 @@ pub fn run() {
         to: today,
         exclude_idle: false,
         sort_by_name: false,
+        search: String::new(),
+        renaming: None,
     };
     if let Err(error) = eframe::run_native(
-        "Chronos",
+        "Chronos Stats",
         eframe::NativeOptions::default(),
         Box::new(|_| Ok(Box::new(app))),
     ) {

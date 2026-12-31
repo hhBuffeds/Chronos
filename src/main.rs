@@ -1,6 +1,7 @@
 // No terminal window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod apps;
 mod stats;
 mod tray;
 
@@ -39,10 +40,9 @@ fn idle_seconds() -> i64 {
     }
 }
 
-/// Returns the executable name of the focused window, e.g. "Discord".
-fn focused_app() -> Option<String> {
+/// Returns the executable name of a window, e.g. "Discord".
+pub fn app_name(window: windows_sys::Win32::Foundation::HWND) -> Option<String> {
     unsafe {
-        let window = GetForegroundWindow();
         if window.is_null() {
             return None;
         }
@@ -70,9 +70,9 @@ fn focused_app() -> Option<String> {
         }
 
         let path = String::from_utf16_lossy(&buffer[..length as usize]);
-        Path::new(&path)
-            .file_stem()
-            .map(|name| name.to_string_lossy().into_owned())
+        let name = Path::new(&path).file_stem()?.to_string_lossy().into_owned();
+        apps::PATHS.lock().unwrap().insert(name.clone(), path);
+        Some(name)
     }
 }
 
@@ -142,6 +142,21 @@ fn track(database: &Path, running: &AtomicBool) -> rusqlite::Result<()> {
         [],
     );
 
+    db.pragma_update(None, "journal_mode", "WAL")?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS background_sessions (
+            id INTEGER PRIMARY KEY, app TEXT NOT NULL,
+            start_time INTEGER NOT NULL, end_time INTEGER NOT NULL,
+            idle INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS prefs (
+            app TEXT PRIMARY KEY,
+            focus_only INTEGER NOT NULL DEFAULT 0,
+            hidden INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE IF NOT EXISTS paths (app TEXT PRIMARY KEY, path TEXT NOT NULL);",
+    )?;
+    // Fails harmlessly if the column already exists.
+    let _ = db.execute("ALTER TABLE prefs ADD COLUMN name TEXT", []);
+    let mut open = std::collections::HashMap::new();
     let mut current: Option<Session> = None;
 
     while running.load(Ordering::Relaxed) {
@@ -149,7 +164,19 @@ fn track(database: &Path, running: &AtomicBool) -> rusqlite::Result<()> {
         let idle = idle_seconds();
         let is_idle = idle >= IDLE_LIMIT;
         // LockApp is the Windows lock screen.
-        let app = focused_app().filter(|name| name != "LockApp");
+        let app = app_name(unsafe { GetForegroundWindow() }).filter(|_| !apps::locked());
+        let mut background = if apps::locked() { Default::default() } else { apps::taskbar_apps() };
+        // The focused app is already counted as focused time.
+        if let Some(name) = &app {
+            background.remove(name);
+        }
+        // Apps set to "Count only when focused" gain no background time.
+        let mut query = db.prepare_cached("SELECT app FROM prefs WHERE focus_only = 1")?;
+        for name in query.query_map([], |row| row.get::<_, String>(0))? {
+            background.remove(&name?);
+        }
+        drop(query);
+        apps::record(&db, &mut open, &background, time, idle)?;
 
         // A long gap between checks means the PC was asleep.
         let continues = current.as_ref().is_some_and(|s| {
