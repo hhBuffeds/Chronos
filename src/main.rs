@@ -1,6 +1,7 @@
 // No terminal window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod stats;
 mod tray;
 
 use rusqlite::{params, Connection};
@@ -205,5 +206,10 @@ fn track(database: &Path, running: &AtomicBool) -> rusqlite::Result<()> {
 }
 
 fn main() {
-    tray::run();
+    // The window runs as its own process, so the tracker stays small.
+    if std::env::args().any(|arg| arg == "--stats") {
+        stats::run();
+    } else {
+        tray::run();
+    }
 }

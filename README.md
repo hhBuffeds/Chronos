@@ -2,7 +2,7 @@
 
 A lightweight app usage tracker for Windows, written in Rust. Chronos runs in the system tray and records how long you spend in each app.
 
-> **Early version (0.1.0).** Chronos records your time, but there is no stats window yet.
+> **Early version (0.2.0).**
 
 ## Features
 
@@ -10,12 +10,15 @@ A lightweight app usage tracker for Windows, written in Rust. Chronos runs in th
 - Marks time as idle after 2 minutes without keyboard or mouse input
 - Stops counting when the PC is locked or asleep
 - Tray icon with “Start with Windows” and “Quit”
+- Stats window: today, week, month, year, all time or custom dates
+- Sort by time or name, and optionally exclude idle time
 - Stores everything locally in SQLite. Nothing is sent anywhere.
 
 ## Usage
 
 1. Run `chronos.exe`. A blue circle appears in the system tray (it may be under the `^` arrow).
 2. Right-click it and tick **Start with Windows** if you want Chronos to launch at startup.
+3. Right-click the icon and choose **Open stats** to see your time.
 
 Your data is saved in `%LOCALAPPDATA%\Chronos\chronos.db`. You can open it with a tool such as [DB Browser for SQLite](https://sqlitebrowser.org).
 
@@ -33,6 +36,7 @@ The program is created at `target\release\chronos.exe`.
 
 ## Planned
 
-- Stats window with daily, weekly, monthly, yearly and custom views
-- Sorting
-- Option to exclude idle time
+- Open the window by left-clicking the tray icon
+- PC on time, search, groups with colors
+- Multi-monitor tracking and hiding apps
+- A nicer interface

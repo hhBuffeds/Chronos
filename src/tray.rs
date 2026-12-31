@@ -28,7 +28,7 @@ fn already_running() -> bool {
 }
 
 /// %LOCALAPPDATA%\Chronos\chronos.db
-fn database_path() -> PathBuf {
+pub fn database_path() -> PathBuf {
     let folder = PathBuf::from(env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA is not set"))
         .join("Chronos");
     fs::create_dir_all(&folder).expect("could not create the data folder");
@@ -65,9 +65,10 @@ pub fn run() {
         autostart.is_enabled().unwrap_or(false),
         None,
     );
+    let open = MenuItem::new("Open stats", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
-    menu.append_items(&[&startup, &quit])
+    menu.append_items(&[&open, &startup, &quit])
         .expect("could not build the menu");
 
     let _tray = TrayIconBuilder::new()
@@ -95,6 +96,11 @@ pub fn run() {
         }
 
         while let Ok(event) = MenuEvent::receiver().try_recv() {
+            if event.id == *open.id() {
+                if let Err(error) = std::process::Command::new(&exe).arg("--stats").spawn() {
+                    eprintln!("Could not open stats: {error}");
+                }
+            }
             if event.id == *quit.id() {
                 running.store(false, Ordering::Relaxed);
                 let _ = tracker.join();
