@@ -6,6 +6,9 @@ use std::time::Duration;
 #[derive(Clone, Copy, PartialEq)]
 enum Period { Today, Week, Month, Year, All, Custom }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Sort { Most, Least, Name, Recent }
+
 struct Stats {
     db: Connection,
     period: Period,
@@ -13,7 +16,7 @@ struct Stats {
     to: String,
     exclude_idle: bool,
     light: bool,
-    sort_by_name: bool,
+    sort: Sort,
     search: String,
     /// The app being renamed and the text typed so far.
     renaming: Option<(String, String)>,
@@ -33,6 +36,8 @@ struct Row {
     background: i64,
     focus_only: bool,
     hidden: bool,
+    /// When the app was last focused (0 if never in this period).
+    used: i64,
 }
 
 impl Row {
@@ -72,12 +77,13 @@ impl Stats {
              sums AS (
                 SELECT app,
                     SUM(f * (MIN(end_time, hi) - MAX(start_time, lo))) AS focused,
-                    SUM((1 - f) * (MIN(end_time, hi) - MAX(start_time, lo))) AS background
+                    SUM((1 - f) * (MIN(end_time, hi) - MAX(start_time, lo))) AS background,
+                    MAX(f * MIN(end_time, hi)) AS used
                 FROM times, range
                 WHERE end_time > lo AND start_time < hi AND (idle = 0 OR ?3 = 0)
                 GROUP BY app)
              SELECT app, focused, background, IFNULL(focus_only, 0), IFNULL(hidden, 0),
-                    IFNULL(name, app), path, group_id
+                    IFNULL(name, app), path, group_id, used
              FROM sums LEFT JOIN prefs USING (app) LEFT JOIN paths USING (app)";
         let mut query = self.db.prepare(sql)?;
         let rows = query.query_map(params![first, last, self.exclude_idle], |r| {
@@ -90,13 +96,15 @@ impl Stats {
                 label: r.get(5)?,
                 path: r.get(6)?,
                 group: r.get(7)?,
+                used: r.get(8)?,
             })
         })?;
         let mut rows: Vec<Row> = rows.collect::<rusqlite::Result<_>>()?;
-        if self.sort_by_name {
-            rows.sort_by_key(|r| r.label.to_lowercase());
-        } else {
-            rows.sort_by_key(|r| std::cmp::Reverse(r.counted()));
+        match self.sort {
+            Sort::Most => rows.sort_by_key(|r| std::cmp::Reverse(r.counted())),
+            Sort::Least => rows.sort_by_key(Row::counted),
+            Sort::Name => rows.sort_by_key(|r| r.label.to_lowercase()),
+            Sort::Recent => rows.sort_by_key(|r| std::cmp::Reverse(r.used)),
         }
         Ok(rows)
     }
@@ -319,18 +327,17 @@ impl eframe::App for Stats {
             }
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search apps"));
-                ui.menu_button("View", |ui| {
-                    ui.checkbox(&mut self.exclude_idle, "Exclude idle time");
-                    ui.checkbox(&mut self.sort_by_name, "Sort by name");
-                    ui.separator();
-                    if ui.checkbox(&mut self.light, "Light theme").changed() {
-                        crate::look::set_light(ui.ctx(), self.light);
-                        let sql = "INSERT OR REPLACE INTO settings (key, value) VALUES ('light', ?1)";
-                        if let Err(error) = self.db.execute(sql, [self.light]) {
-                            eprintln!("Could not save the theme: {error}");
-                        }
+                ui.menu_button("Sort", |ui| {
+                    for (sort, name) in [
+                        (Sort::Most, "Most time"),
+                        (Sort::Least, "Least time"),
+                        (Sort::Name, "Name"),
+                        (Sort::Recent, "Recently used"),
+                    ] {
+                        ui.radio_value(&mut self.sort, sort, name);
                     }
                 });
+                ui.checkbox(&mut self.exclude_idle, "Exclude idle");
             });
             let groups = groups::load(&self.db).unwrap_or_default();
             groups::bar(ui, &self.db, &groups, &mut self.group, &mut self.editor);
@@ -373,7 +380,7 @@ pub fn run() {
         from: today.clone(),
         to: today,
         exclude_idle: false,
-        sort_by_name: false,
+        sort: Sort::Most,
         search: String::new(),
         renaming: None,
         group: None,
