@@ -92,6 +92,20 @@ impl Stats {
         Ok(rows)
     }
 
+    /// How long the PC was on and awake during the period.
+    fn pc_time(&self) -> rusqlite::Result<i64> {
+        let (first, last) = self.days()?;
+        self.db.query_row(
+            "WITH range AS (SELECT
+                CAST(strftime('%s', ?1, 'utc') AS INTEGER) AS lo,
+                CAST(strftime('%s', ?2, '+1 day', 'utc') AS INTEGER) AS hi)
+             SELECT IFNULL(SUM(MIN(end_time, hi) - MAX(start_time, lo)), 0)
+             FROM pc_sessions, range WHERE end_time > lo AND start_time < hi",
+            params![first, last],
+            |row| row.get(0),
+        )
+    }
+
     fn set_pref(&self, app: &str, column: &str, value: bool) {
         let sql = format!(
             "INSERT INTO prefs (app, {column}) VALUES (?1, ?2)
@@ -203,6 +217,15 @@ impl eframe::App for Stats {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Refresh the numbers while the window is open.
         ctx.request_repaint_after(Duration::from_secs(5));
+
+        // Added before the central panel so that it keeps its space.
+        if matches!(self.period, Period::Today | Period::Custom) {
+            egui::TopBottomPanel::bottom("pc").show(ctx, |ui| {
+                if let Ok(secs) = self.pc_time() {
+                    ui.label(format!("PC on: {}", duration(secs)));
+                }
+            });
+        }
 
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {

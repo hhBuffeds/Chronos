@@ -152,17 +152,42 @@ fn track(database: &Path, running: &AtomicBool) -> rusqlite::Result<()> {
             app TEXT PRIMARY KEY,
             focus_only INTEGER NOT NULL DEFAULT 0,
             hidden INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE IF NOT EXISTS pc_sessions (
+            id INTEGER PRIMARY KEY, start_time INTEGER NOT NULL, end_time INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS paths (app TEXT PRIMARY KEY, path TEXT NOT NULL);",
     )?;
     // Fails harmlessly if the column already exists.
     let _ = db.execute("ALTER TABLE prefs ADD COLUMN name TEXT", []);
     let mut open = std::collections::HashMap::new();
     let mut current: Option<Session> = None;
+    // (row id, last check, last save)
+    let mut pc: Option<(i64, i64, i64)> = None;
 
     while running.load(Ordering::Relaxed) {
         let time = now();
         let idle = idle_seconds();
         let is_idle = idle >= IDLE_LIMIT;
+
+        // PC on time: a gap means it was asleep or off, so start a new row.
+        match &mut pc {
+            Some((id, last, saved)) if time - *last <= 5 => {
+                *last = time;
+                if time - *saved >= 10 {
+                    db.execute(
+                        "UPDATE pc_sessions SET end_time = ?1 WHERE id = ?2",
+                        params![time, *id],
+                    )?;
+                    *saved = time;
+                }
+            }
+            _ => {
+                db.execute(
+                    "INSERT INTO pc_sessions (start_time, end_time) VALUES (?1, ?1)",
+                    params![time],
+                )?;
+                pc = Some((db.last_insert_rowid(), time, time));
+            }
+        }
         // LockApp is the Windows lock screen.
         let app = app_name(unsafe { GetForegroundWindow() }).filter(|_| !apps::locked());
         let mut background = if apps::locked() { Default::default() } else { apps::taskbar_apps() };

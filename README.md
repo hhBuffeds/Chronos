@@ -2,7 +2,7 @@
 
 A lightweight app usage tracker for Windows, written in Rust. Chronos runs in the system tray and records how long you spend in each app.
 
-> **Early version (0.3.0).**
+> **Early version (0.3.5).**
 
 ## Features
 
