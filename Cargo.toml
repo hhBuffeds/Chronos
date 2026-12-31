@@ -17,5 +17,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Dwm",
     "Win32_System_StationsAndDesktops",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Shell",
 ] }
 egui = "0.38.1"

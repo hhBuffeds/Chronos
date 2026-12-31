@@ -12,6 +12,7 @@ struct Stats {
     from: String,
     to: String,
     exclude_idle: bool,
+    light: bool,
     sort_by_name: bool,
     search: String,
     /// The app being renamed and the text typed so far.
@@ -19,6 +20,8 @@ struct Stats {
     /// Selected group filter; None shows every app.
     group: Option<i64>,
     editor: Option<groups::Editor>,
+    /// Icons already loaded, by program path.
+    icons: std::cell::RefCell<std::collections::HashMap<String, Option<egui::TextureHandle>>>,
 }
 
 struct Row {
@@ -140,18 +143,53 @@ impl Stats {
         let longest = shown.iter().copied().map(Row::counted).max().unwrap_or(1).max(1);
         let search = self.search.to_lowercase();
 
-        ui.heading(format!("Time in focus: {}", duration(focused)));
+        ui.label(
+            egui::RichText::new(format!("Time in focus: {}", duration(focused)))
+                .family(crate::look::bold())
+                .size(24.0),
+        );
         egui::ScrollArea::vertical().show(ui, |ui| {
             for r in shown.iter().copied().filter(|r| r.label.to_lowercase().contains(&search)) {
                 let mode = if r.focus_only { "  (focus only)" } else { "" };
-                let text = format!("{}  •  {}{mode}", r.label, duration(r.counted()));
-                let label = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
-                let mut progress = egui::ProgressBar::new(r.counted() as f32 / longest as f32);
-                if let Some(group) = groups.iter().find(|g| Some(g.id) == r.group) {
-                    progress = progress.fill(group.color32());
-                }
-                let bar = ui.add(progress);
-                let response = label.union(bar.interact(egui::Sense::click()));
+                let color = groups
+                    .iter()
+                    .find(|g| Some(g.id) == r.group)
+                    .map_or(crate::look::ACCENT, Group::color32);
+                let icon = r.path.as_ref().and_then(|path| {
+                    self.icons
+                        .borrow_mut()
+                        .entry(path.clone())
+                        .or_insert_with(|| crate::look::icon(ui.ctx(), path))
+                        .clone()
+                });
+                let card = egui::Frame::new()
+                    .inner_margin(6)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let size = egui::vec2(28.0, 28.0);
+                            match &icon {
+                                Some(texture) => {
+                                    ui.add(egui::Image::new((texture.id(), size)));
+                                }
+                                None => {
+                                    let (area, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                                    ui.painter().circle_filled(area.center(), 12.0, color);
+                                }
+                            }
+                            ui.label(egui::RichText::new(&r.label).family(crate::look::bold()));
+                            if r.focus_only {
+                                ui.weak("focus only");
+                            }
+                            let right = egui::Layout::right_to_left(egui::Align::Center);
+                            ui.with_layout(right, |ui| ui.label(duration(r.counted())));
+                        });
+                        ui.add(
+                            egui::ProgressBar::new(r.counted() as f32 / longest as f32)
+                                .desired_height(4.0)
+                                .fill(color),
+                        );
+                    });
+                let response = card.response.interact(egui::Sense::click());
                 response
                     .on_hover_text(format!(
                         "Focused: {}\nBackground: {}\n{}",
@@ -280,10 +318,20 @@ impl eframe::App for Stats {
                 });
             }
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.exclude_idle, "Exclude idle time");
-                ui.checkbox(&mut self.sort_by_name, "Sort by name");
+                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search apps"));
+                ui.menu_button("View", |ui| {
+                    ui.checkbox(&mut self.exclude_idle, "Exclude idle time");
+                    ui.checkbox(&mut self.sort_by_name, "Sort by name");
+                    ui.separator();
+                    if ui.checkbox(&mut self.light, "Light theme").changed() {
+                        crate::look::set_light(ui.ctx(), self.light);
+                        let sql = "INSERT OR REPLACE INTO settings (key, value) VALUES ('light', ?1)";
+                        if let Err(error) = self.db.execute(sql, [self.light]) {
+                            eprintln!("Could not save the theme: {error}");
+                        }
+                    }
+                });
             });
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search apps"));
             let groups = groups::load(&self.db).unwrap_or_default();
             groups::bar(ui, &self.db, &groups, &mut self.group, &mut self.editor);
             ui.separator();
@@ -310,7 +358,16 @@ pub fn run() {
     let today: String = db
         .query_row("SELECT date('now','localtime')", [], |row| row.get(0))
         .expect("could not read the date");
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL)",
+        [],
+    )
+        .expect("could not set up settings");
+    let light = db
+        .query_row("SELECT value FROM settings WHERE key = 'light'", [], |row| row.get(0))
+        .unwrap_or(false);
     let app = Stats {
+        light,
         db,
         period: Period::Today,
         from: today.clone(),
@@ -321,11 +378,19 @@ pub fn run() {
         renaming: None,
         group: None,
         editor: None,
+        icons: Default::default(),
     };
     if let Err(error) = eframe::run_native(
         "Chronos Stats",
-        eframe::NativeOptions::default(),
-        Box::new(|_| Ok(Box::new(app))),
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default().with_inner_size([540.0, 720.0]),
+            ..Default::default()
+        },
+        Box::new(|cc| {
+            crate::look::apply(&cc.egui_ctx);
+            crate::look::set_light(&cc.egui_ctx, light);
+            Ok(Box::new(app))
+        }),
     ) {
         eprintln!("Could not open the stats window: {error}");
     }

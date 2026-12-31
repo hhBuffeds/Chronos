@@ -3,6 +3,7 @@
 
 mod apps;
 mod groups;
+mod look;
 mod stats;
 mod tray;
 
