@@ -4,6 +4,7 @@
 mod apps;
 mod groups;
 mod look;
+mod settings;
 mod stats;
 mod tray;
 
@@ -162,10 +163,16 @@ fn track(database: &Path, running: &AtomicBool) -> rusqlite::Result<()> {
     let _ = db.execute("ALTER TABLE prefs ADD COLUMN name TEXT", []);
     let mut open = std::collections::HashMap::new();
     let mut current: Option<Session> = None;
+    settings::init(&db)?;
+    let reset = settings::get(&db, "reset");
     // (row id, last check, last save)
     let mut pc: Option<(i64, i64, i64)> = None;
 
     while running.load(Ordering::Relaxed) {
+        // Start over if the data folder changed or the data was deleted.
+        if settings::database_path() != database || settings::get(&db, "reset") != reset {
+            return Ok(());
+        }
         let time = now();
         let idle = idle_seconds();
         let is_idle = idle >= IDLE_LIMIT;

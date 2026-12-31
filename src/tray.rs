@@ -1,7 +1,5 @@
-use auto_launch::AutoLaunchBuilder;
 use std::{
-    env, fs,
-    path::PathBuf,
+    env,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -28,14 +26,6 @@ fn already_running() -> bool {
         CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         GetLastError() == ERROR_ALREADY_EXISTS
     }
-}
-
-/// %LOCALAPPDATA%\Chronos\chronos.db
-pub fn database_path() -> PathBuf {
-    let folder = PathBuf::from(env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA is not set"))
-        .join("Chronos");
-    fs::create_dir_all(&folder).expect("could not create the data folder");
-    folder.join("chronos.db")
 }
 
 /// A simple blue circle, so no image file is needed.
@@ -72,11 +62,7 @@ pub fn run() {
     }
 
     let exe = env::current_exe().expect("could not find the Chronos program");
-    let autostart = AutoLaunchBuilder::new()
-        .set_app_name("Chronos")
-        .set_app_path(&format!("\"{}\"", exe.display()))
-        .build()
-        .expect("could not set up startup");
+    let autostart = crate::settings::autostart();
 
     let startup = CheckMenuItem::new(
         "Start with Windows",
@@ -101,9 +87,11 @@ pub fn run() {
     let running = Arc::new(AtomicBool::new(true));
     let flag = running.clone();
     let tracker = thread::spawn(move || {
-        if let Err(error) = crate::track(&database_path(), &flag) {
-            eprintln!("Tracking stopped: {error}");
-            std::process::exit(1);
+        while flag.load(Ordering::Relaxed) {
+            if let Err(error) = crate::track(&crate::settings::database_path(), &flag) {
+                eprintln!("Tracking stopped: {error}");
+                std::process::exit(1);
+            }
         }
     });
 
@@ -118,6 +106,8 @@ pub fn run() {
         }
 
         while let Ok(event) = TrayIconEvent::receiver().try_recv() {
+            // Settings may have changed this since the menu was made.
+            startup.set_checked(autostart.is_enabled().unwrap_or(false));
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,

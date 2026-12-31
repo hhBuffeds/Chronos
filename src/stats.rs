@@ -1,4 +1,5 @@
 use crate::groups::{self, Group};
+use crate::settings::Settings;
 use eframe::egui;
 use rusqlite::{params, Connection};
 use std::time::Duration;
@@ -15,7 +16,7 @@ struct Stats {
     from: String,
     to: String,
     exclude_idle: bool,
-    light: bool,
+    settings: Settings,
     sort: Sort,
     search: String,
     /// The app being renamed and the text typed so far.
@@ -294,7 +295,13 @@ impl eframe::App for Stats {
         // Refresh the numbers while the window is open.
         ctx.request_repaint_after(Duration::from_secs(5));
 
-        // Added before the central panel so that it keeps its space.
+        // Side and bottom panels go before the central panel.
+        if self.settings.show(ctx, &mut self.db) {
+            self.group = None;
+        }
+        if self.settings.page.is_some() {
+            return;
+        }
         if matches!(self.period, Period::Today | Period::Custom) {
             egui::TopBottomPanel::bottom("pc").show(ctx, |ui| {
                 if let Ok(secs) = self.pc_time() {
@@ -305,6 +312,9 @@ impl eframe::App for Stats {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
+                if ui.button("☰").on_hover_text("Settings").clicked() {
+                    self.settings.open = !self.settings.open;
+                }
                 for (period, name) in [
                     (Period::Today, "Today"),
                     (Period::Week, "This week"),
@@ -360,21 +370,16 @@ impl eframe::App for Stats {
 }
 
 pub fn run() {
-    let db = Connection::open(crate::tray::database_path()).expect("could not open the database");
+    let db = Connection::open(crate::settings::database_path()).expect("could not open the database");
     groups::init(&db).expect("could not set up groups");
     let today: String = db
         .query_row("SELECT date('now','localtime')", [], |row| row.get(0))
         .expect("could not read the date");
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL)",
-        [],
-    )
-        .expect("could not set up settings");
-    let light = db
-        .query_row("SELECT value FROM settings WHERE key = 'light'", [], |row| row.get(0))
-        .unwrap_or(false);
+    crate::settings::init(&db).expect("could not set up settings");
+    let settings = Settings::load(&db);
+    let light = settings.light;
     let app = Stats {
-        light,
+        settings,
         db,
         period: Period::Today,
         from: today.clone(),
