@@ -1,3 +1,4 @@
+use crate::groups::{self, Group};
 use eframe::egui;
 use rusqlite::{params, Connection};
 use std::time::Duration;
@@ -15,12 +16,16 @@ struct Stats {
     search: String,
     /// The app being renamed and the text typed so far.
     renaming: Option<(String, String)>,
+    /// Selected group filter; None shows every app.
+    group: Option<i64>,
+    editor: Option<groups::Editor>,
 }
 
 struct Row {
     app: String,
     label: String,
     path: Option<String>,
+    group: Option<i64>,
     focused: i64,
     background: i64,
     focus_only: bool,
@@ -69,7 +74,7 @@ impl Stats {
                 WHERE end_time > lo AND start_time < hi AND (idle = 0 OR ?3 = 0)
                 GROUP BY app)
              SELECT app, focused, background, IFNULL(focus_only, 0), IFNULL(hidden, 0),
-                    IFNULL(name, app), path
+                    IFNULL(name, app), path, group_id
              FROM sums LEFT JOIN prefs USING (app) LEFT JOIN paths USING (app)";
         let mut query = self.db.prepare(sql)?;
         let rows = query.query_map(params![first, last, self.exclude_idle], |r| {
@@ -81,6 +86,7 @@ impl Stats {
                 hidden: r.get(4)?,
                 label: r.get(5)?,
                 path: r.get(6)?,
+                group: r.get(7)?,
             })
         })?;
         let mut rows: Vec<Row> = rows.collect::<rusqlite::Result<_>>()?;
@@ -117,22 +123,34 @@ impl Stats {
     }
 
     /// Returns the row the person asked to rename.
-    fn list(&self, ui: &mut egui::Ui, rows: &[Row]) -> Option<(String, String)> {
+    fn list(&self, ui: &mut egui::Ui, rows: &[Row], groups: &[Group]) -> Option<(String, String)> {
         let mut rename = None;
-        let shown = || rows.iter().filter(|r| !r.hidden);
-        let focused: i64 = shown().map(|r| r.focused).sum();
-        let longest = shown().map(Row::counted).max().unwrap_or(1).max(1);
+        let shown: Vec<&Row> = rows
+            .iter()
+            .filter(|r| {
+                let in_view = match self.group {
+                    Some(id) => r.group == Some(id),
+                    // "All apps" leaves out apps in excluded groups.
+                    None => !groups.iter().any(|g| g.excluded && r.group == Some(g.id)),
+                };
+                !r.hidden && in_view
+            })
+            .collect();
+        let focused: i64 = shown.iter().copied().map(|r| r.focused).sum();
+        let longest = shown.iter().copied().map(Row::counted).max().unwrap_or(1).max(1);
         let search = self.search.to_lowercase();
 
         ui.heading(format!("Time in focus: {}", duration(focused)));
         egui::ScrollArea::vertical().show(ui, |ui| {
-            for r in shown().filter(|r| r.label.to_lowercase().contains(&search)) {
+            for r in shown.iter().copied().filter(|r| r.label.to_lowercase().contains(&search)) {
                 let mode = if r.focus_only { "  (focus only)" } else { "" };
                 let text = format!("{}  •  {}{mode}", r.label, duration(r.counted()));
                 let label = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
-                let bar = ui.add(
-                    egui::ProgressBar::new(r.counted() as f32 / longest as f32),
-                );
+                let mut progress = egui::ProgressBar::new(r.counted() as f32 / longest as f32);
+                if let Some(group) = groups.iter().find(|g| Some(g.id) == r.group) {
+                    progress = progress.fill(group.color32());
+                }
+                let bar = ui.add(progress);
                 let response = label.union(bar.interact(egui::Sense::click()));
                 response
                     .on_hover_text(format!(
@@ -152,6 +170,18 @@ impl Stats {
                                 ui.close();
                             }
                         }
+                        ui.menu_button("Group", |ui| {
+                            if ui.radio(r.group.is_none(), "No group").clicked() {
+                                groups::assign(&self.db, &r.app, None);
+                                ui.close();
+                            }
+                            for g in groups {
+                                if ui.radio(r.group == Some(g.id), &g.name).clicked() {
+                                    groups::assign(&self.db, &r.app, Some(g.id));
+                                    ui.close();
+                                }
+                            }
+                        });
                         let mut only = r.focus_only;
                         if ui.checkbox(&mut only, "Count only when focused").changed() {
                             self.set_pref(&r.app, "focus_only", only);
@@ -254,11 +284,13 @@ impl eframe::App for Stats {
                 ui.checkbox(&mut self.sort_by_name, "Sort by name");
             });
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search apps"));
+            let groups = groups::load(&self.db).unwrap_or_default();
+            groups::bar(ui, &self.db, &groups, &mut self.group, &mut self.editor);
             ui.separator();
 
             match self.rows() {
                 Ok(rows) => {
-                    if let Some(rename) = self.list(ui, &rows) {
+                    if let Some(rename) = self.list(ui, &rows, &groups) {
                         self.renaming = Some(rename);
                     }
                 }
@@ -268,11 +300,13 @@ impl eframe::App for Stats {
             }
         });
         self.rename_window(ctx);
+        groups::editor_window(ctx, &self.db, &mut self.editor);
     }
 }
 
 pub fn run() {
     let db = Connection::open(crate::tray::database_path()).expect("could not open the database");
+    groups::init(&db).expect("could not set up groups");
     let today: String = db
         .query_row("SELECT date('now','localtime')", [], |row| row.get(0))
         .expect("could not read the date");
@@ -285,6 +319,8 @@ pub fn run() {
         sort_by_name: false,
         search: String::new(),
         renaming: None,
+        group: None,
+        editor: None,
     };
     if let Err(error) = eframe::run_native(
         "Chronos Stats",
