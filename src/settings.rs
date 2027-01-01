@@ -75,6 +75,13 @@ impl Settings {
         }
     }
 
+    fn report(&mut self, success: &str, result: Result<(), Box<dyn std::error::Error>>) {
+        self.message = match result {
+            Ok(()) => success.into(),
+            Err(error) => format!("That did not work: {error}"),
+        };
+    }
+
     /// Draws the sidebar. Returns true if the data was replaced or deleted.
     pub fn show(&mut self, ctx: &egui::Context, db: &mut Connection) -> bool {
         let mut changed = false;
@@ -138,6 +145,38 @@ impl Settings {
                                     changed = true;
                                 }
                                 Err(error) => self.message = format!("Could not change: {error}"),
+                            }
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Export CSV").clicked() {
+                        let dialog = rfd::FileDialog::new()
+                            .set_file_name("chronos.csv")
+                            .add_filter("CSV", &["csv"]);
+                        if let Some(file) = dialog.save_file() {
+                            self.report("Exported.", crate::backup::export_csv(db, &file));
+                        }
+                    }
+                    if ui.button("Back up").clicked() {
+                        let dialog = rfd::FileDialog::new()
+                            .set_file_name("chronos-backup.db")
+                            .add_filter("Backup", &["db"]);
+                        if let Some(file) = dialog.save_file() {
+                            self.report("Backup saved.", crate::backup::back_up(db, &file));
+                        }
+                    }
+                    if ui.button("Restore").clicked() {
+                        let dialog = rfd::FileDialog::new().add_filter("Backup", &["db"]);
+                        if let Some(file) = dialog.pick_file() {
+                            let answer = rfd::MessageDialog::new()
+                                .set_title("Restore backup?")
+                                .set_description("This replaces all current data with the backup.")
+                                .set_buttons(rfd::MessageButtons::YesNo)
+                                .show();
+                            if answer == rfd::MessageDialogResult::Yes {
+                                self.report("Backup restored.", crate::backup::restore(db, &file));
+                                changed = true;
                             }
                         }
                     }

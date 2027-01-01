@@ -42,8 +42,14 @@ pub fn apply(ctx: &egui::Context) {
     });
     let gray = Color32::from_gray;
     ctx.style_mut_of(egui::Theme::Dark, |style| {
-        style.visuals.panel_fill = gray(20);
-        style.visuals.window_fill = gray(30);
+        let v = &mut style.visuals;
+        v.panel_fill = Color32::BLACK;
+        v.window_fill = gray(12);
+        v.extreme_bg_color = gray(10);
+        v.faint_bg_color = gray(10);
+        v.widgets.noninteractive.bg_stroke.color = gray(32);
+        v.widgets.inactive.bg_fill = gray(24);
+        v.widgets.inactive.weak_bg_fill = gray(24);
     });
     ctx.style_mut_of(egui::Theme::Light, |style| {
         style.visuals.panel_fill = Color32::WHITE;
